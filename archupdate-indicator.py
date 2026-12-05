@@ -5,6 +5,8 @@ context menu to install them.
 
 Dependencies:
  * pacman-contrib to check for updates
+ * optionally pacdelta (pacdelta-checkupdates), which checks for updates
+   downloading only the changes to the sync databases
  * python-pystray for the icon and the context menu
  * optionally an AUR helper (paru or yay) to also check AUR updates
 """
@@ -27,13 +29,42 @@ HERE = Path(__file__).parent
 
 UPDATE_PERIOD = int(os.getenv("UPDATE_PERIOD", "3600"))
 TERMINAL = os.getenv("TERMINAL", "xfce4-terminal --disable-server")
-UPDATE_CMD = os.getenv("UPDATE_CMD", "sudo pacman -Syu --noconfirm")
+UPDATE_CMD = os.getenv("UPDATE_CMD", "auto")
+CHECK_CMD = os.getenv("CHECK_CMD", "auto")
 ICONS_FOLDER = Path(os.getenv("ICONS_FOLDER", str(HERE / "icons")))
 AUR_HELPER = os.getenv("AUR_HELPER", "auto")
 
 # Longest package list shown in the menu / notification before truncating.
 MAX_MENU_PACKAGES = 40
 MAX_NOTIFY_PACKAGES = 8
+
+
+def detect_check_cmd(choice):
+    """Return the command that lists repo updates.
+
+    pacdelta-checkupdates is a drop-in replacement for checkupdates that
+    downloads only what changed in the sync databases; use it when installed.
+    """
+    if choice != "auto":
+        return choice
+    if shutil.which("pacdelta-checkupdates"):
+        return "pacdelta-checkupdates"
+    return "checkupdates"
+
+
+def detect_update_cmd(choice, check_cmd):
+    """Return the command that installs updates.
+
+    With pacdelta, `pacdelta sync` reuses the databases pacdelta-checkupdates
+    just fetched (or downloads only the changes), and gives them the official
+    modification time, so the -y of pacman -Syu has nothing left to download
+    for the official repos.
+    """
+    if choice != "auto":
+        return choice
+    if check_cmd == "pacdelta-checkupdates" and shutil.which("pacdelta"):
+        return "sudo pacdelta sync --quiet && sudo pacman -Syu --noconfirm"
+    return "sudo pacman -Syu --noconfirm"
 
 
 def detect_aur_helper(choice):
@@ -84,9 +115,17 @@ class ArchUpdateIndicator:
     title = "Arch Update Indicator"
 
     def __init__(
-        self, period, terminal, update_cmd, icons_folder, notifications, aur_helper
+        self,
+        period,
+        terminal,
+        update_cmd,
+        icons_folder,
+        notifications,
+        aur_helper,
+        check_cmd="checkupdates",
     ):
         self.period = period
+        self.check_cmd = check_cmd
         self.aur_helper = aur_helper
         self.terminal = terminal
         self.update_cmd = update_cmd
@@ -142,6 +181,7 @@ class ArchUpdateIndicator:
             "Terminal: %s, Update command: %s", self.terminal, self.update_cmd
         )
         self.log.debug("Notifications enabled: %s", self.notifications)
+        self.log.debug("Check command: %s", self.check_cmd)
         self.log.debug("AUR helper: %s", self.aur_helper)
         self.log.debug("Icons folder: %s", self.icons_folder)
         self.icon.run(setup=self._setup)
@@ -221,7 +261,7 @@ class ArchUpdateIndicator:
 
     def _check_updates_handler(self, check_notify=False):
         self.log.debug("Checking for updates...")
-        updates = self._run_check(["checkupdates"], "repo", 2)
+        updates = self._run_check(shlex.split(self.check_cmd), "repo", 2)
         if updates is not None and self.aur_helper:
             aur = self._run_check([self.aur_helper, "-Qua"], "AUR", 1)
             if aur is None:
@@ -303,7 +343,18 @@ def main():
         "--command",
         type=str,
         default=UPDATE_CMD,
-        help="Set the command to run for installing updates (default: %(default)s)",
+        help="Set the command to run for installing updates; auto uses "
+        "pacdelta sync before pacman -Syu when pacdelta is installed "
+        "(default: %(default)s)",
+    )
+    parser.add_argument(
+        "-u",
+        "--check-command",
+        type=str,
+        default=CHECK_CMD,
+        help="Command that lists repo updates, checkupdates-compatible; auto "
+        "uses pacdelta-checkupdates when installed, else checkupdates "
+        "(default: %(default)s)",
     )
     parser.add_argument(
         "-i",
@@ -346,10 +397,12 @@ def main():
         sys.stderr.write(f"Error: Icons folder does not exist: {icons_folder}\n")
         return 1
 
+    check_cmd = detect_check_cmd(args.check_command)
     indicator = ArchUpdateIndicator(
         period=args.period,
         terminal=args.terminal,
-        update_cmd=args.command,
+        update_cmd=detect_update_cmd(args.command, check_cmd),
+        check_cmd=check_cmd,
         icons_folder=icons_folder,
         notifications=not args.no_notifications,
         aur_helper=detect_aur_helper(args.aur_helper),
