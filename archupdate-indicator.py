@@ -8,7 +8,7 @@ Dependencies:
  * optionally pacdelta (pacdelta-checkupdates), which checks for updates
    downloading only the changes to the sync databases
  * python-pystray for the icon and the context menu
- * optionally an AUR helper (paru or yay) to also check AUR updates
+ * optionally an AUR helper (paru or yay) to also check and install AUR updates
 """
 
 import argparse
@@ -52,8 +52,11 @@ def detect_check_cmd(choice):
     return "checkupdates"
 
 
-def detect_update_cmd(choice, check_cmd):
+def detect_update_cmd(choice, check_cmd, aur_helper=None):
     """Return the command that installs updates.
+
+    With an AUR helper (paru, yay), upgrade through it so AUR packages are
+    updated too; it runs sudo itself, so it must not be run as root.
 
     With pacdelta, `pacdelta sync` reuses the databases pacdelta-checkupdates
     just fetched (or downloads only the changes), and gives them the official
@@ -62,9 +65,12 @@ def detect_update_cmd(choice, check_cmd):
     """
     if choice != "auto":
         return choice
+    upgrade = f"{aur_helper} -Syu --noconfirm" if aur_helper else (
+        "sudo pacman -Syu --noconfirm"
+    )
     if check_cmd == "pacdelta-checkupdates" and shutil.which("pacdelta"):
-        return "sudo pacdelta sync --quiet && sudo pacman -Syu --noconfirm"
-    return "sudo pacman -Syu --noconfirm"
+        return f"sudo pacdelta sync --quiet && {upgrade}"
+    return upgrade
 
 
 def detect_aur_helper(choice):
@@ -343,8 +349,9 @@ def main():
         "--command",
         type=str,
         default=UPDATE_CMD,
-        help="Set the command to run for installing updates; auto uses "
-        "pacdelta sync before pacman -Syu when pacdelta is installed "
+        help="Set the command to run for installing updates; auto uses the "
+        "AUR helper's -Syu when there is one, else sudo pacman -Syu, preceded "
+        "by sudo pacdelta sync when pacdelta is installed "
         "(default: %(default)s)",
     )
     parser.add_argument(
@@ -398,14 +405,15 @@ def main():
         return 1
 
     check_cmd = detect_check_cmd(args.check_command)
+    aur_helper = detect_aur_helper(args.aur_helper)
     indicator = ArchUpdateIndicator(
         period=args.period,
         terminal=args.terminal,
-        update_cmd=detect_update_cmd(args.command, check_cmd),
+        update_cmd=detect_update_cmd(args.command, check_cmd, aur_helper),
         check_cmd=check_cmd,
         icons_folder=icons_folder,
         notifications=not args.no_notifications,
-        aur_helper=detect_aur_helper(args.aur_helper),
+        aur_helper=aur_helper,
     )
     indicator.mainloop()
 
